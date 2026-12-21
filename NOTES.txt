@@ -1,0 +1,17 @@
+LGC_ADMIN - IMPORTANT NOTES & PENDING WORK
+========================================
+
+Things to Remember:
+1. Multiple Teams on Teams Page (/organiser/teams):
+   - Keep & polish the "Many teams? Paste from Excel" bulk-import flow (multiple teams at once) alongside the 1-by-1 "Create team" flow.
+
+2. Keep Notes of What Is Left (Allocation, Scheduling & Game Integration):
+   - Admin -> Organiser game allocation flow (allocated_games tracks organiserId + adminId for multi-admin support).
+   - Organiser game scheduling flow (/organiser/schedule -> save scheduled_games, update assignedGames in allocated_games, update scheduledIn on teams, auto-start at set time, 15-min entry window, no-show game refund).
+   - Live status board (/organiser/live) & Results (/organiser/results, /admin/results, /admin/payments).
+   - Integration with the actual game (C:\Users\ANKIT\Desktop\Vikram\littlegreycellsgames.com) — do not modify game files without explicit instruction.
+
+Workflow Rules:
+- Never start/restart the backend server automatically; ask the user to restart it when needed.
+- Keep input placeholders as normal field hints (not validation rules).
+- Only Room 1 is active right now (Rooms 2-5 disabled).

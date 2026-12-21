@@ -1,0 +1,190 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  admin
+  organiser
+  player
+}
+
+model User {
+  id                       String                    @id @default(cuid())
+  name                     String
+  nickname                 String?
+  phone                    String?                   @unique
+  email                    String?                   @unique
+  who                      String?
+  age                      String?
+  pin                      String?
+  avatar                   String?
+  phoneVerified            Boolean                   @default(false)
+  profileCompleted         Boolean                   @default(false)
+  passwordHash             String
+  role                     UserRole                  @default(organiser)
+  isActive                 Boolean                   @default(true)
+  createdAt                DateTime                  @default(now())
+  updatedAt                DateTime                  @updatedAt
+  receivedGames            AllocatedGame[]           @relation("OrganiserAllocatedGames")
+  givenGames               AllocatedGame[]           @relation("AdminAllocatedGames")
+  organisedTeams           Team[]                    @relation("OrganiserTeams")
+  captainedTeams           Team[]                    @relation("CaptainTeams")
+  teamMemberships          TeamMember[]
+  scheduledGames           ScheduledGame[]           @relation("OrganiserScheduledGames")
+  scheduledTeamMemberships ScheduledGameTeamMember[]
+  soloGameSessions         SoloGameSession[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model AllocatedGame {
+  id            String   @id @default(cuid())
+  organiserId   String
+  organiser     User     @relation("OrganiserAllocatedGames", fields: [organiserId], references: [id], onDelete: Cascade)
+  adminId       String
+  admin         User     @relation("AdminAllocatedGames", fields: [adminId], references: [id], onDelete: Restrict)
+  room          String   @default("Room 1")
+  totalGames    Int      @default(0)
+  assignedGames Int      @default(0)
+  playedGames   Int      @default(0)
+  paidVia       String   @default("Free")
+  freeReason    String?
+  amount        Int?
+  refNote       String?
+  status        String   @default("active")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([organiserId])
+  @@index([adminId])
+  @@map("allocated_games")
+}
+
+model Team {
+  id             String              @id @default(cuid())
+  name           String
+  organiserId    String
+  organiser      User                @relation("OrganiserTeams", fields: [organiserId], references: [id], onDelete: Cascade)
+  captainId      String
+  captain        User                @relation("CaptainTeams", fields: [captainId], references: [id], onDelete: Restrict)
+  member2        String?
+  member3        String?
+  member4        String?
+  member5        String?
+  member6        String?
+  member7        String?
+  member8        String?
+  member9        String?
+  member10       String?
+  scheduledIn    String?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  members        TeamMember[]
+  scheduledTeams ScheduledGameTeam[]
+
+  @@unique([organiserId, name])
+  @@index([organiserId])
+  @@index([captainId])
+  @@map("teams")
+}
+
+model TeamMember {
+  id        String   @id @default(cuid())
+  teamId    String
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isCaptain Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([teamId, userId])
+  @@index([teamId])
+  @@index([userId])
+  @@map("team_members")
+}
+
+model ScheduledGame {
+  id          String              @id @default(cuid())
+  organiserId String
+  organiser   User                @relation("OrganiserScheduledGames", fields: [organiserId], references: [id], onDelete: Cascade)
+  name        String
+  room        String              @default("Room 1")
+  startsAt    DateTime
+  status      String              @default("Scheduled")
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  teams       ScheduledGameTeam[]
+
+  @@index([organiserId])
+  @@index([startsAt])
+  @@map("scheduled_games")
+}
+
+model ScheduledGameTeam {
+  id              String                    @id @default(cuid())
+  scheduledGameId String
+  scheduledGame   ScheduledGame             @relation(fields: [scheduledGameId], references: [id], onDelete: Cascade)
+  teamId          String?
+  team            Team?                     @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  teamName        String
+  captainName     String
+  captainPhone    String
+  captainEmail    String?
+  status          String                    @default("Scheduled")
+  createdAt       DateTime                  @default(now())
+  members         ScheduledGameTeamMember[]
+
+  @@index([scheduledGameId])
+  @@index([teamId])
+  @@map("scheduled_game_teams")
+}
+
+model ScheduledGameTeamMember {
+  id                  String            @id @default(cuid())
+  scheduledGameTeamId String
+  scheduledGameTeam   ScheduledGameTeam @relation(fields: [scheduledGameTeamId], references: [id], onDelete: Cascade)
+  userId              String?
+  user                User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name                String
+  phone               String?
+  email               String?
+  isCaptain           Boolean           @default(false)
+  createdAt           DateTime          @default(now())
+
+  @@index([scheduledGameTeamId])
+  @@index([userId])
+  @@map("scheduled_game_team_members")
+}
+
+model RoomPrice {
+  room      String   @id
+  price     Int      @default(299)
+  updatedAt DateTime @updatedAt
+
+  @@map("room_prices")
+}
+
+model SoloGameSession {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  allocationId  String?
+  roomNumber    Int      @default(1)
+  currentRound  Int      @default(1)
+  currentScreen String   @default("landing")
+  status        String   @default("in_progress")
+  used          Boolean  @default(false)
+  gameState     Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId, status])
+  @@index([userId, roomNumber, status])
+  @@map("solo_game_sessions")
+}

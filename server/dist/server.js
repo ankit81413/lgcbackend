@@ -1,12 +1,12 @@
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-const node_http_1 = require("node:http");
-const app_js_1 = require("./app.js");
-const env_js_1 = require("./config/env.js");
+import { createServer } from "node:http";
+import { app } from "./app.js";
+import { env } from "./config/env.js";
+import { ensureAdminSeeded } from "./lib/prisma.js";
 const bootstrap = async () => {
-    const httpServer = (0, node_http_1.createServer)(app_js_1.app);
-    httpServer.listen(env_js_1.env.port, () => {
-        console.log(`KIKA API running on http://localhost:${env_js_1.env.port}`);
+    await ensureAdminSeeded();
+    const httpServer = createServer(app);
+    httpServer.listen(env.port, () => {
+        console.log(`LGC API running on http://localhost:${env.port}`);
     });
 };
 bootstrap().catch((error) => {

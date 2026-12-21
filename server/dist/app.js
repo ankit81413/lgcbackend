@@ -1,29 +1,23 @@
-"use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.app = void 0;
-const express_1 = __importDefault(require("express"));
-const node_process_1 = require("node:process");
-exports.app = (0, express_1.default)();
-const cors_1 = __importDefault(require("cors"));
-const index_js_1 = __importDefault(require("./routes/index.js"));
-const cookie_parser_1 = __importDefault(require("cookie-parser"));
-exports.app.use(express_1.default.json({ limit: "2mb" }));
-exports.app.use(express_1.default.urlencoded({ extended: true }));
-exports.app.use((0, cookie_parser_1.default)());
-exports.app.use((0, cors_1.default)({
-    origin: node_process_1.env.corsOrigins,
+import express from "express";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import { env } from "./config/env.js";
+import routes from "./routes/index.js";
+export const app = express();
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true }));
+app.use(cookieParser());
+app.use(cors({
+    origin: env.corsOrigins,
     credentials: true,
 }));
-exports.app.get("/", (_req, res) => {
+app.get("/", (_req, res) => {
     res.status(200).json({
         success: true,
-        message: "KIKA API is running",
+        message: "LGC API is running",
         apiBasePath: "/api/v1",
         healthCheck: "/api/v1/health",
     });
 });
-exports.app.use("/api/v1", index_js_1.default);
+app.use("/api/v1", routes);
 //# sourceMappingURL=app.js.map

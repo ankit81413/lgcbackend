@@ -1,11 +1,5 @@
-"use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.isProduction = exports.env = void 0;
-const dotenv_1 = __importDefault(require("dotenv"));
-dotenv_1.default.config();
+import dotenv from "dotenv";
+dotenv.config();
 const required = (value, key) => {
     if (!value || !value.trim()) {
         throw new Error(`Missing required environment variable: ${key}`);
@@ -19,22 +13,24 @@ const toNumber = (value, fallback) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
 };
-const toBoolean = (value, fallback = false) => {
-    if (!value) {
-        return fallback;
-    }
-    return value.trim().toLowerCase() === "true";
-};
 const toOriginList = (...values) => Array.from(new Set(values
     .flatMap((value) => value?.split(",") ?? [])
     .map((origin) => origin.trim())
     .filter(Boolean)));
-const clientOrigin = process.env.CLIENT_ORIGIN ?? "http://localhost:8443";
-const userClientOrigin = process.env.USER_CLIENT_ORIGIN ?? "http://localhost:3000";
-exports.env = {
+const clientOrigin = process.env.CLIENT_ORIGIN ?? "http://localhost:3000";
+const userClientOrigin = process.env.USER_CLIENT_ORIGIN ?? "http://localhost:8443";
+export const env = {
     nodeEnv: process.env.NODE_ENV ?? "development",
-    port: toNumber(process.env.PORT, 3000),
-    corsOrigins: toOriginList(clientOrigin, userClientOrigin, process.env.ADDITIONAL_CORS_ORIGINS, "http://localhost:5173", "http://127.0.0.1:5173", "http://10.123.211.119:3000"),
+    port: toNumber(process.env.PORT, 5000),
+    databaseUrl: required(process.env.DATABASE_URL, "DATABASE_URL"),
+    jwtSecret: process.env.JWT_SECRET ?? "lgc-fund-manager-dev-jwt-secret",
+    adminName: process.env.ADMIN_NAME ?? "Little Grey Cells",
+    adminPhone: process.env.ADMIN_PHONE ?? "9999999999",
+    adminEmail: process.env.ADMIN_EMAIL ?? "admin@littlegreycellsgames.com",
+    adminPassword: process.env.ADMIN_PASSWORD ?? "Admin@12345",
+    scheduledGameEntryWindowMinutes: Math.max(1, toNumber(process.env.SCHEDULED_GAME_ENTRY_WINDOW_MINUTES, 15)),
+    scheduledGameDurationMinutes: Math.max(1, toNumber(process.env.SCHEDULED_GAME_DURATION_MINUTES, 120)),
+    corsOrigins: toOriginList(clientOrigin, userClientOrigin, process.env.ADDITIONAL_CORS_ORIGINS, "http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:8443", "http://127.0.0.1:8443", "http://localhost:5173", "http://127.0.0.1:5173"),
 };
-exports.isProduction = exports.env.nodeEnv === "production";
+export const isProduction = env.nodeEnv === "production";
 //# sourceMappingURL=env.js.map

@@ -1,0 +1,6 @@
+/* Admin panel overrides — layout & typography are handled via Tailwind in page.tsx */
+.admin-shell {
+  min-height: 100vh;
+  background: #f7f5ff;
+  color: #1f1930;
+}
