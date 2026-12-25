@@ -702,15 +702,19 @@ router.get("/live", async (req, res) => {
             status: active.status,
             teams: active.teams.map((t) => {
                 const sess = sessionByTeamId.get(t.id);
-                const isCompleted = t.status === "Completed" ||
-                    t.status === "Finished" ||
-                    sess?.status === "completed" ||
-                    sess?.used === true;
-                const displayStatus = isCompleted
-                    ? "Completed"
-                    : t.status === "Scheduled"
-                        ? "Not logged in"
-                        : t.status;
+                const isLeft = t.status === "Left" || sess?.status === "left";
+                const isCompleted = !isLeft &&
+                    (t.status === "Completed" ||
+                        t.status === "Finished" ||
+                        sess?.status === "completed" ||
+                        (sess?.used === true && sess?.status !== "left"));
+                const displayStatus = isLeft
+                    ? "Left"
+                    : isCompleted
+                        ? "Completed"
+                        : t.status === "Scheduled"
+                            ? "Not logged in"
+                            : t.status;
                 return {
                     id: t.id,
                     teamName: t.teamName,

@@ -2,6 +2,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
+import { env } from "../config/env.js";
 import { requireAdmin, requireAuth, } from "../middleware/auth.js";
 const router = Router();
 router.use(requireAuth, requireAdmin);
@@ -360,6 +361,148 @@ router.put("/room-prices", async (req, res) => {
         create: { room: item.room, price: item.price },
     })));
     res.status(200).json({ success: true, prices: parsed.data.prices });
+});
+router.get("/organisers/:id/teams", async (req, res) => {
+    const organiserId = String(req.params.id ?? "").trim();
+    const organiser = await prisma.user.findUnique({
+        where: { id: organiserId },
+        select: {
+            id: true,
+            name: true,
+            phone: true,
+            email: true,
+            createdAt: true,
+        },
+    });
+    if (!organiser) {
+        res.status(404).json({
+            success: false,
+            message: "Organiser not found",
+        });
+        return;
+    }
+    const [allocations, scheduledGames] = await Promise.all([
+        prisma.allocatedGame.findMany({
+            where: { organiserId },
+            select: { totalGames: true, playedGames: true },
+        }),
+        prisma.scheduledGame.findMany({
+            where: { organiserId },
+            orderBy: { startsAt: "desc" },
+            include: {
+                teams: {
+                    orderBy: { createdAt: "asc" },
+                    include: {
+                        members: { select: { id: true } },
+                    },
+                },
+            },
+        }),
+    ]);
+    const given = allocations.reduce((sum, a) => sum + a.totalGames, 0);
+    const playedAlloc = allocations.reduce((sum, a) => sum + a.playedGames, 0);
+    const teamAllocationIds = scheduledGames.flatMap((g) => g.teams.map((t) => `scheduled:${t.id}`));
+    const sessions = teamAllocationIds.length > 0
+        ? await prisma.soloGameSession.findMany({
+            where: { allocationId: { in: teamAllocationIds } },
+            orderBy: { updatedAt: "desc" },
+            select: {
+                allocationId: true,
+                status: true,
+                used: true,
+                gameState: true,
+            },
+        })
+        : [];
+    const sessionByTeamId = new Map();
+    for (const s of sessions) {
+        const teamId = s.allocationId?.slice("scheduled:".length);
+        if (teamId && !sessionByTeamId.has(teamId)) {
+            sessionByTeamId.set(teamId, s);
+        }
+    }
+    const nowMs = Date.now();
+    const entryWindowMs = env.scheduledGameEntryWindowMinutes * 60 * 1000;
+    const rows = scheduledGames.flatMap((game) => game.teams.map((team) => {
+        const sess = sessionByTeamId.get(team.id);
+        const isLeft = team.status === "Left" || sess?.status === "left";
+        const isPlayed = !isLeft &&
+            (team.status === "Completed" ||
+                team.status === "Finished" ||
+                sess?.status === "completed" ||
+                (sess?.used === true && sess?.status !== "left"));
+        const isPlaying = !isLeft &&
+            !isPlayed &&
+            (team.status === "Playing" || team.status === "Ready");
+        const entryClosed = nowMs > game.startsAt.getTime() + entryWindowMs &&
+            team.status === "Scheduled";
+        const displayStatus = isPlayed
+            ? "Played"
+            : isLeft
+                ? "Left"
+                : isPlaying
+                    ? "Playing"
+                    : entryClosed
+                        ? "No-show"
+                        : "Scheduled";
+        let readingPct = null;
+        let returnPct = null;
+        const gs = (sess?.gameState ?? null);
+        if (isPlayed && gs && typeof gs === "object") {
+            const scoresObj = gs.scores;
+            if (scoresObj && typeof scoresObj === "object") {
+                const readings = Object.values(scoresObj)
+                    .map((r) => r?.reading)
+                    .filter((v) => typeof v === "number");
+                if (readings.length > 0) {
+                    const avg = readings.reduce((a, b) => a + b, 0) /
+                        readings.length;
+                    readingPct = `${Math.round(avg)}%`;
+                }
+            }
+            const cashVal = typeof gs.cash === "number" ? gs.cash : undefined;
+            if (cashVal !== undefined) {
+                const pct = ((cashVal - 10000000) / 10000000) * 100;
+                const sign = pct >= 0 ? "+" : "";
+                returnPct = `${sign}${pct.toFixed(1)}%`;
+            }
+        }
+        return {
+            id: team.id,
+            gameId: game.id,
+            gameName: game.name,
+            room: game.room,
+            startsAt: game.startsAt.toISOString(),
+            teamName: team.teamName,
+            captainName: team.captainName,
+            phone: team.captainPhone || "—",
+            membersCount: team.members.length,
+            status: displayStatus,
+            readingPct,
+            returnPct,
+        };
+    }));
+    const assignedToTeams = rows.length;
+    const playedTeamsCount = rows.filter((r) => r.status === "Played").length;
+    const played = Math.max(playedAlloc, playedTeamsCount);
+    const left = Math.max(0, given - played);
+    res.status(200).json({
+        success: true,
+        organiser: {
+            id: organiser.id,
+            name: organiser.name,
+            phone: organiser.phone ?? "—",
+            email: organiser.email ?? "—",
+            createdAt: organiser.createdAt.toISOString(),
+        },
+        summary: {
+            given,
+            assignedToTeams,
+            played,
+            left,
+        },
+        rows,
+    });
 });
 export default router;
 //# sourceMappingURL=admin.routes.js.map
