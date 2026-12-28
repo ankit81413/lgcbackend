@@ -120,8 +120,27 @@ async function expireFinishedScheduledSessionsForUser(userId) {
         });
     }
 }
+async function expireFinishedSoloSessionsForUser(userId) {
+    const durationMs = env.scheduledGameDurationMinutes * 60 * 1000;
+    const cutoff = new Date(Date.now() - durationMs);
+    await prisma.soloGameSession.updateMany({
+        where: {
+            userId,
+            status: "in_progress",
+            OR: [
+                { allocationId: null },
+                { NOT: { allocationId: { startsWith: "scheduled:" } } },
+            ],
+            createdAt: { lt: cutoff },
+        },
+        data: { status: "expired", used: true },
+    });
+}
 async function getRoomStatusForUser(userId) {
-    await expireFinishedScheduledSessionsForUser(userId);
+    await Promise.all([
+        expireFinishedScheduledSessionsForUser(userId),
+        expireFinishedSoloSessionsForUser(userId),
+    ]);
     const [allocations, activeSession] = await Promise.all([
         prisma.allocatedGame.findMany({
             where: { organiserId: userId },
@@ -278,6 +297,14 @@ router.post("/phone", async (req, res) => {
             select: PLAYER_SELECT,
         });
     }
+    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    await prisma.otpRecord.create({
+        data: {
+            phone,
+            code: otpCode,
+            expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+    });
     res.status(200).json({ success: true, user });
 });
 // Step 2: OTP verified -> mark phoneVerified = true and issue session cookie
@@ -323,6 +350,10 @@ router.post("/verify-otp", async (req, res) => {
             select: PLAYER_SELECT,
         });
     }
+    await prisma.otpRecord.updateMany({
+        where: { phone, verified: false },
+        data: { verified: true },
+    });
     const token = signAuthToken({ userId: user.id, role: user.role });
     setPlayerCookie(res, token);
     const [{ allocatedRooms, playedRooms, roomCounts, activeSession }, scheduledTeams] = await Promise.all([
@@ -479,6 +510,7 @@ router.post("/enter-room", requirePlayerAuth, async (req, res) => {
     const userId = req.authUser.id;
     const { roomId } = parsed.data;
     const roomName = `Room ${roomId}`;
+    await expireFinishedSoloSessionsForUser(userId);
     try {
         const session = await prisma.$transaction(async (tx) => {
             const existing = await tx.soloGameSession.findFirst({
@@ -545,6 +577,7 @@ router.post("/session", requirePlayerAuth, async (req, res) => {
     }
     const userId = req.authUser.id;
     const { roomNumber, currentRound, currentScreen, status, gameState } = parsed.data;
+    await expireFinishedSoloSessionsForUser(userId);
     const existing = await prisma.soloGameSession.findFirst({
         where: { userId, roomNumber, status: "in_progress" },
         orderBy: { updatedAt: "desc" },
@@ -791,7 +824,10 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
         return;
     }
     const userId = req.authUser.id;
-    await expireFinishedScheduledSessionsForUser(userId);
+    await Promise.all([
+        expireFinishedScheduledSessionsForUser(userId),
+        expireFinishedSoloSessionsForUser(userId),
+    ]);
     const session = await prisma.soloGameSession.findFirst({
         where: { id: sessionId, userId },
         select: {
@@ -814,7 +850,9 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
         });
         return;
     }
-    const isUsed = session.used || session.status === "completed";
+    const isUsed = session.used ||
+        session.status === "completed" ||
+        session.status === "expired";
     const isTeamSession = Boolean(session.allocationId?.startsWith("scheduled:"));
     res.status(200).json({
         success: true,
@@ -903,26 +941,39 @@ function computeSessionMetrics(gameState) {
         satOutNoiseCount += 1;
     return { readingPercentage, moneyGainPercentage, satOutNoiseCount };
 }
-// Get team report summary for the authenticated player's team session
-router.get("/team-report", requirePlayerAuth, async (req, res) => {
-    const userId = req.authUser.id;
+// Get team report summary for the authenticated player's team session (or a specific sessionId from URL)
+router.get("/team-report", (req, res, next) => {
+    const hasSessionParam = (typeof req.query.sessionId === "string" &&
+        req.query.sessionId.trim().length > 0) ||
+        (typeof req.query.session === "string" &&
+            req.query.session.trim().length > 0);
+    if (hasSessionParam) {
+        next();
+        return;
+    }
+    requirePlayerAuth(req, res, next);
+}, async (req, res) => {
+    const userId = req.authUser?.id;
     const rawTeamId = typeof req.query.scheduledGameTeamId === "string"
         ? req.query.scheduledGameTeamId.trim()
         : "";
-    const rawSessionId = typeof req.query.sessionId === "string"
+    const rawSessionId = (typeof req.query.sessionId === "string"
         ? req.query.sessionId.trim()
-        : "";
+        : "") ||
+        (typeof req.query.session === "string"
+            ? req.query.session.trim()
+            : "");
     let scheduledGameTeamId = rawTeamId;
     if (!scheduledGameTeamId && rawSessionId) {
-        const session = await prisma.soloGameSession.findFirst({
-            where: { id: rawSessionId, userId },
+        const session = await prisma.soloGameSession.findUnique({
+            where: { id: rawSessionId },
             select: { allocationId: true },
         });
         if (session?.allocationId?.startsWith("scheduled:")) {
             scheduledGameTeamId = session.allocationId.slice("scheduled:".length);
         }
     }
-    if (!scheduledGameTeamId) {
+    if (!scheduledGameTeamId && userId) {
         const latestSession = await prisma.soloGameSession.findFirst({
             where: { userId, allocationId: { startsWith: "scheduled:" } },
             orderBy: { updatedAt: "desc" },
@@ -932,7 +983,7 @@ router.get("/team-report", requirePlayerAuth, async (req, res) => {
             scheduledGameTeamId = latestSession.allocationId.slice("scheduled:".length);
         }
     }
-    if (!scheduledGameTeamId) {
+    if (!scheduledGameTeamId && userId) {
         const membership = await prisma.scheduledGameTeamMember.findFirst({
             where: { userId },
             orderBy: { createdAt: "desc" },

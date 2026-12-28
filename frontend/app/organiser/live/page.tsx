@@ -18,7 +18,6 @@ export default function OrganiserLiveIndexPage() {
   const router = useRouter();
   const [games, setGames] = useState<LiveGameSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [nowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let active = true;
@@ -28,23 +27,17 @@ export default function OrganiserLiveIndexPage() {
     }>("/organiser/live")
       .then((data) => {
         if (!active) return;
-        const now = Date.now();
-        const activeOrLive = data.games.filter(
-          (g) =>
-            g.status !== "Finished" &&
-            (g.status === "Live" || new Date(g.startsAt).getTime() <= now),
+        const liveOnly = data.games.filter((g) => g.status === "Live");
+        const activeOrUpcoming = data.games.filter(
+          (g) => g.status === "Live" || g.status === "Scheduled",
         );
 
-        if (activeOrLive.length === 1) {
-          router.replace(`/organiser/live/${activeOrLive[0].id}`);
+        if (liveOnly.length === 1 && activeOrUpcoming.length === 1) {
+          router.replace(`/organiser/live/${liveOnly[0].id}`);
           return;
         }
 
-        setGames(
-          activeOrLive.length > 0
-            ? activeOrLive
-            : data.games.filter((g) => g.status !== "Finished"),
-        );
+        setGames(liveOnly.length > 0 ? liveOnly : activeOrUpcoming);
         setLoading(false);
       })
       .catch(() => {
@@ -118,9 +111,7 @@ export default function OrganiserLiveIndexPage() {
             </thead>
             <tbody className="divide-y divide-[#edeaf2] text-[13px] text-[#2c253b]">
               {games.map((game) => {
-                const isLive =
-                  game.status === "Live" ||
-                  new Date(game.startsAt).getTime() <= nowMs;
+                const isLive = game.status === "Live";
                 return (
                   <tr key={game.id} className="hover:bg-[#faf8ff]">
                     <td className="px-4 py-3.5 font-semibold text-[#1f1930]">

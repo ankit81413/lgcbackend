@@ -188,3 +188,15 @@ model SoloGameSession {
   @@index([userId, roomNumber, status])
   @@map("solo_game_sessions")
 }
+
+model OtpRecord {
+  id        String   @id @default(cuid())
+  phone     String
+  code      String
+  verified  Boolean  @default(false)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([phone, createdAt])
+  @@map("otp_table")
+}

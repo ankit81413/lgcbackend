@@ -244,7 +244,9 @@ export default function AdminSummaryPage() {
     } else if (entry.actionLabel === "Teams →") {
       router.push(`/admin/organisers/${entry.userId}`);
     } else if (entry.actionLabel === "Result →") {
-      router.push("/admin/results");
+      router.push(
+        `/admin/results?userId=${encodeURIComponent(entry.userId)}&room=${encodeURIComponent(entry.room)}`,
+      );
     }
   }
 

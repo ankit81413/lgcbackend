@@ -2,6 +2,10 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
+import {
+    buildTeamGameResultDetail,
+    computeScheduledGameStatus,
+} from "../lib/game-results.js";
 import { type AuthenticatedRequest, requireAuth } from "../middleware/auth.js";
 
 const router = Router();
@@ -307,7 +311,7 @@ router.get("/dashboard", async (req: AuthenticatedRequest, res) => {
             include: {
                 _count: { select: { teams: true } },
             },
-            orderBy: { startsAt: "asc" },
+            orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }],
         }),
     ]);
 
@@ -762,7 +766,7 @@ router.get("/live", async (req: AuthenticatedRequest, res) => {
                 orderBy: { teamName: "asc" },
             },
         },
-        orderBy: { startsAt: "asc" },
+        orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }],
     });
 
     if (games.length === 0) {
@@ -774,19 +778,13 @@ router.get("/live", async (req: AuthenticatedRequest, res) => {
         return;
     }
 
-    const active =
-        (requestedGameId
-            ? games.find((g) => g.id === requestedGameId)
-            : undefined) ??
-        games.find((g) => g.status === "Live") ??
-        games.find((g) => g.status === "Scheduled") ??
-        games[0]!;
-
-    const teamAllocationIds = active.teams.map((t) => `scheduled:${t.id}`);
-    const liveSessions =
-        teamAllocationIds.length > 0
+    const allAllocationIds = games.flatMap((g) =>
+        g.teams.map((t) => `scheduled:${t.id}`),
+    );
+    const allLiveSessions =
+        allAllocationIds.length > 0
             ? await prisma.soloGameSession.findMany({
-                  where: { allocationId: { in: teamAllocationIds } },
+                  where: { allocationId: { in: allAllocationIds } },
                   orderBy: { updatedAt: "desc" },
                   select: {
                       allocationId: true,
@@ -797,26 +795,45 @@ router.get("/live", async (req: AuthenticatedRequest, res) => {
                   },
               })
             : [];
-    const sessionByTeamId = new Map<
+    const allSessionByTeamId = new Map<
         string,
-        (typeof liveSessions)[number]
+        (typeof allLiveSessions)[number]
     >();
-    for (const s of liveSessions) {
+    for (const s of allLiveSessions) {
         const teamId = s.allocationId?.slice("scheduled:".length);
-        if (teamId && !sessionByTeamId.has(teamId)) {
-            sessionByTeamId.set(teamId, s);
+        if (teamId && !allSessionByTeamId.has(teamId)) {
+            allSessionByTeamId.set(teamId, s);
         }
     }
 
+    const gamesWithComputedStatus = games.map((g) => ({
+        game: g,
+        computedStatus: computeScheduledGameStatus(
+            g.startsAt,
+            g.teams,
+            allSessionByTeamId,
+        ),
+    }));
+
+    const activeEntry =
+        (requestedGameId
+            ? gamesWithComputedStatus.find((x) => x.game.id === requestedGameId)
+            : undefined) ??
+        gamesWithComputedStatus.find((x) => x.computedStatus === "Live") ??
+        gamesWithComputedStatus.find((x) => x.computedStatus === "Scheduled") ??
+        gamesWithComputedStatus[0]!;
+    const active = activeEntry.game;
+    const sessionByTeamId = allSessionByTeamId;
+
     res.status(200).json({
         success: true,
-        games: games.map((g) => ({
+        games: gamesWithComputedStatus.map(({ game: g, computedStatus }) => ({
             id: g.id,
             name: g.name,
             room: g.room,
             startsAt: g.startsAt.toISOString(),
             teamsCount: g.teams.length,
-            status: g.status,
+            status: computedStatus,
         })),
         activeGame: {
             id: active.id,
@@ -851,6 +868,72 @@ router.get("/live", async (req: AuthenticatedRequest, res) => {
                 };
             }),
         },
+    });
+});
+
+router.get("/results", async (req: AuthenticatedRequest, res) => {
+    const organiserId = req.authUser!.id;
+    const scheduledGames = await prisma.scheduledGame.findMany({
+        where: { organiserId },
+        orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }],
+        take: 60,
+        include: {
+            teams: { select: { id: true, status: true } },
+        },
+    });
+
+    const teamAllocationIds = scheduledGames.flatMap((g) =>
+        g.teams.map((t) => `scheduled:${t.id}`),
+    );
+    const teamSessions =
+        teamAllocationIds.length > 0
+            ? await prisma.soloGameSession.findMany({
+                  where: { allocationId: { in: teamAllocationIds } },
+                  orderBy: { updatedAt: "desc" },
+                  select: { allocationId: true, status: true },
+              })
+            : [];
+    const sessionByTeamId = new Map<string, (typeof teamSessions)[number]>();
+    for (const s of teamSessions) {
+        const tid = s.allocationId?.slice("scheduled:".length);
+        if (tid && !sessionByTeamId.has(tid)) {
+            sessionByTeamId.set(tid, s);
+        }
+    }
+
+    const results = scheduledGames.map((g) => ({
+        id: `team-${g.id}`,
+        kind: "team" as const,
+        name: g.name,
+        typeLabel: `Team (${g.teams.length})`,
+        room: g.room,
+        status: computeScheduledGameStatus(g.startsAt, g.teams, sessionByTeamId),
+        updatedAt: g.startsAt.toISOString(),
+    }));
+
+    res.status(200).json({ success: true, results });
+});
+
+router.get("/results/:id", async (req: AuthenticatedRequest, res) => {
+    const organiserId = req.authUser!.id;
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = (rawId ?? "").trim();
+    if (!id) {
+        res.status(400).json({ success: false, message: "Result ID is required" });
+        return;
+    }
+
+    const gameId = id.startsWith("team-") ? id.slice("team-".length) : id;
+    const result = await buildTeamGameResultDetail(gameId, organiserId);
+    if (!result) {
+        res.status(404).json({ success: false, message: "Team game result not found" });
+        return;
+    }
+
+    res.status(200).json({
+        success: true,
+        kind: "team",
+        result,
     });
 });
 

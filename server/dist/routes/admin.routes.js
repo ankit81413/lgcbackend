@@ -504,5 +504,307 @@ router.get("/organisers/:id/teams", async (req, res) => {
         rows,
     });
 });
+const RESULT_INITIAL_FUNDS = 10_000_000;
+const RESULT_MAX_READING = 81;
+const RESULT_MAX_REASONING = 54;
+const ARCHETYPE_TITLES = [
+    ["Risk Averse", "The Over Thinker", "Chief Investment Officer"],
+    ["Conservative", "Balanced", "Opportunist"],
+    ["Novice", "Amateur", "Speculator"],
+];
+function computeGameResultMetrics(gameState) {
+    const gs = gameState && typeof gameState === "object"
+        ? gameState
+        : {};
+    const scores = gs.scores && typeof gs.scores === "object"
+        ? gs.scores
+        : {};
+    const totalReading = Number(scores.totalReading ?? 0);
+    const totalReasoning = Number(scores.totalReasoning ?? 0);
+    const readingPercentage = Number.isFinite(totalReading)
+        ? Math.min(100, Math.max(0, Math.round((totalReading / RESULT_MAX_READING) * 100)))
+        : 0;
+    const reasoningPercentage = Number.isFinite(totalReasoning)
+        ? Math.min(100, Math.max(0, Math.round((totalReasoning / RESULT_MAX_REASONING) * 100)))
+        : 0;
+    const rawCash = gs.cash;
+    const cash = typeof rawCash === "number" && Number.isFinite(rawCash)
+        ? rawCash
+        : RESULT_INITIAL_FUNDS;
+    const roundHoldings = gs.roundHoldings && typeof gs.roundHoldings === "object"
+        ? gs.roundHoldings
+        : {};
+    const sectorPrices = gs.sectorPrices && typeof gs.sectorPrices === "object"
+        ? gs.sectorPrices
+        : {};
+    let holdingsValue = 0;
+    for (const [sectorId, rawHolding] of Object.entries(roundHoldings)) {
+        if (!rawHolding || typeof rawHolding !== "object")
+            continue;
+        const units = Number(rawHolding.units ?? 0);
+        const price = Number(sectorPrices[sectorId] ?? 0);
+        if (Number.isFinite(units) && Number.isFinite(price)) {
+            holdingsValue += units * price;
+        }
+    }
+    const portfolioValue = Math.round(cash + holdingsValue);
+    const returnPercentage = Number((((portfolioValue - RESULT_INITIAL_FUNDS) / RESULT_INITIAL_FUNDS) * 100).toFixed(1));
+    const readTier = readingPercentage >= 65 ? 0 : readingPercentage >= 35 ? 1 : 2;
+    const moneyTier = returnPercentage <= -3 ? 0 : returnPercentage >= 3 ? 2 : 1;
+    const archetype = ARCHETYPE_TITLES[readTier][moneyTier];
+    return {
+        readingPercentage,
+        reasoningPercentage,
+        returnPercentage,
+        portfolioValue,
+        archetype,
+    };
+}
+function formatSessionStatusLabel(status) {
+    switch (status) {
+        case "completed":
+            return "Completed";
+        case "in_progress":
+            return "Playing";
+        case "left":
+            return "Left";
+        case "expired":
+            return "Expired";
+        default:
+            return status;
+    }
+}
+function computeScheduledGameStatus(startsAt, teams, sessionByTeamId) {
+    const nowMs = Date.now();
+    const startsMs = startsAt.getTime();
+    if (nowMs < startsMs) {
+        return "Scheduled";
+    }
+    const allTeamsCompleted = teams.length > 0 &&
+        teams.every((t) => {
+            const sess = sessionByTeamId.get(t.id);
+            return sess?.status === "completed" || t.status === "Completed";
+        });
+    if (allTeamsCompleted) {
+        return "Completed";
+    }
+    const durationPlusGraceMs = (env.scheduledGameDurationMinutes + 60) * 60 * 1000;
+    if (nowMs > startsMs + durationPlusGraceMs) {
+        return "Expired";
+    }
+    return "Live";
+}
+router.get("/results", async (req, res) => {
+    const filterUserId = typeof req.query.userId === "string" ? req.query.userId.trim() : "";
+    const filterRoomRaw = typeof req.query.room === "string" ? req.query.room.trim() : "";
+    const roomMatch = filterRoomRaw.match(/\d+/);
+    const filterRoomNumber = roomMatch ? Number(roomMatch[0]) : undefined;
+    const [soloSessions, scheduledGames] = await Promise.all([
+        prisma.soloGameSession.findMany({
+            where: {
+                ...(filterUserId ? { userId: filterUserId } : {}),
+                ...(filterRoomNumber !== undefined &&
+                    Number.isFinite(filterRoomNumber)
+                    ? { roomNumber: filterRoomNumber }
+                    : {}),
+                OR: [
+                    { allocationId: null },
+                    { NOT: { allocationId: { startsWith: "scheduled:" } } },
+                ],
+            },
+            orderBy: { updatedAt: "desc" },
+            take: filterUserId ? 200 : 60,
+            select: {
+                id: true,
+                roomNumber: true,
+                currentRound: true,
+                status: true,
+                updatedAt: true,
+                user: {
+                    select: { name: true, nickname: true, phone: true },
+                },
+            },
+        }),
+        filterUserId
+            ? Promise.resolve([])
+            : prisma.scheduledGame.findMany({
+                orderBy: { startsAt: "desc" },
+                take: 60,
+                include: {
+                    organiser: { select: { name: true } },
+                    teams: { select: { id: true, status: true } },
+                },
+            }),
+    ]);
+    const teamAllocationIds = scheduledGames.flatMap((g) => g.teams.map((t) => `scheduled:${t.id}`));
+    const teamSessions = teamAllocationIds.length > 0
+        ? await prisma.soloGameSession.findMany({
+            where: { allocationId: { in: teamAllocationIds } },
+            orderBy: { updatedAt: "desc" },
+            select: { allocationId: true, status: true },
+        })
+        : [];
+    const sessionByTeamId = new Map();
+    for (const s of teamSessions) {
+        const tid = s.allocationId?.slice("scheduled:".length);
+        if (tid && !sessionByTeamId.has(tid)) {
+            sessionByTeamId.set(tid, s);
+        }
+    }
+    const soloRows = soloSessions.map((s) => ({
+        id: `solo-${s.id}`,
+        kind: "solo",
+        name: s.user.name || s.user.phone || "Solo Player",
+        typeLabel: "Solo",
+        room: `Room ${s.roomNumber}`,
+        status: formatSessionStatusLabel(s.status),
+        updatedAt: s.updatedAt.toISOString(),
+    }));
+    const teamRows = scheduledGames.map((g) => ({
+        id: `team-${g.id}`,
+        kind: "team",
+        name: g.name,
+        typeLabel: `Team (${g.teams.length})`,
+        room: g.room,
+        status: computeScheduledGameStatus(g.startsAt, g.teams, sessionByTeamId),
+        updatedAt: g.startsAt.toISOString(),
+    }));
+    const items = [...soloRows, ...teamRows].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    res.status(200).json({ success: true, results: items });
+});
+router.get("/results/:id", async (req, res) => {
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = (rawId ?? "").trim();
+    if (!id) {
+        res.status(400).json({ success: false, message: "Result ID is required" });
+        return;
+    }
+    if (id.startsWith("solo-")) {
+        const sessionId = id.slice("solo-".length);
+        const session = await prisma.soloGameSession.findUnique({
+            where: { id: sessionId },
+            include: {
+                user: { select: { id: true, name: true, nickname: true, phone: true } },
+            },
+        });
+        if (!session) {
+            res.status(404).json({ success: false, message: "Solo result not found" });
+            return;
+        }
+        const metrics = computeGameResultMetrics(session.gameState);
+        res.status(200).json({
+            success: true,
+            kind: "solo",
+            result: {
+                id,
+                playerName: session.user.name ||
+                    session.user.phone ||
+                    "Solo Player",
+                phone: session.user.phone ?? "—",
+                room: `Room ${session.roomNumber}`,
+                date: session.updatedAt.toISOString(),
+                round: session.currentRound,
+                status: formatSessionStatusLabel(session.status),
+                ...metrics,
+            },
+        });
+        return;
+    }
+    const gameId = id.startsWith("team-") ? id.slice("team-".length) : id;
+    const game = await prisma.scheduledGame.findUnique({
+        where: { id: gameId },
+        include: {
+            organiser: { select: { name: true } },
+            teams: { orderBy: { createdAt: "asc" } },
+        },
+    });
+    if (!game) {
+        res.status(404).json({ success: false, message: "Team game result not found" });
+        return;
+    }
+    const allocationIds = game.teams.map((t) => `scheduled:${t.id}`);
+    const sessions = allocationIds.length > 0
+        ? await prisma.soloGameSession.findMany({
+            where: { allocationId: { in: allocationIds } },
+            orderBy: { updatedAt: "desc" },
+            select: {
+                id: true,
+                allocationId: true,
+                status: true,
+                updatedAt: true,
+                gameState: true,
+            },
+        })
+        : [];
+    const sessionByTeamId = new Map();
+    for (const s of sessions) {
+        const tid = s.allocationId?.slice("scheduled:".length);
+        if (tid && !sessionByTeamId.has(tid)) {
+            sessionByTeamId.set(tid, s);
+        }
+    }
+    const teams = game.teams.map((t) => {
+        const sess = sessionByTeamId.get(t.id);
+        if (!sess) {
+            return {
+                teamId: t.id,
+                teamName: t.teamName,
+                captainName: t.captainName,
+                joined: false,
+                completed: false,
+                status: t.status,
+                readingPercentage: null,
+                returnPercentage: null,
+                archetype: null,
+                finishedAt: null,
+            };
+        }
+        const metrics = computeGameResultMetrics(sess.gameState);
+        const completed = sess.status === "completed" || t.status === "Completed";
+        return {
+            teamId: t.id,
+            teamName: t.teamName,
+            captainName: t.captainName,
+            joined: true,
+            completed,
+            status: formatSessionStatusLabel(sess.status),
+            readingPercentage: metrics.readingPercentage,
+            returnPercentage: metrics.returnPercentage,
+            archetype: metrics.archetype,
+            finishedAt: sess.updatedAt.toISOString(),
+        };
+    });
+    const completedTeams = teams.filter((t) => t.joined && t.completed && t.readingPercentage !== null && t.returnPercentage !== null);
+    const bestMarketRead = [...completedTeams].sort((a, b) => b.readingPercentage - a.readingPercentage)[0] ??
+        null;
+    const moneyChampion = [...completedTeams].sort((a, b) => b.returnPercentage - a.returnPercentage)[0] ??
+        null;
+    res.status(200).json({
+        success: true,
+        kind: "team",
+        result: {
+            id: `team-${game.id}`,
+            gameName: game.name,
+            organiserName: game.organiser.name,
+            room: game.room,
+            date: game.startsAt.toISOString(),
+            teamsCount: game.teams.length,
+            status: computeScheduledGameStatus(game.startsAt, game.teams, sessionByTeamId),
+            bestMarketRead: bestMarketRead
+                ? {
+                    teamName: bestMarketRead.teamName,
+                    readingPercentage: bestMarketRead.readingPercentage,
+                }
+                : null,
+            moneyChampion: moneyChampion
+                ? {
+                    teamName: moneyChampion.teamName,
+                    returnPercentage: moneyChampion.returnPercentage,
+                }
+                : null,
+            teams,
+        },
+    });
+});
 export default router;
 //# sourceMappingURL=admin.routes.js.map

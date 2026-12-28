@@ -65,12 +65,14 @@ export default function OrganiserLiveDetailPage() {
       }>(`/organiser/live?gameId=${encodeURIComponent(gameId)}`)
         .then((data) => {
           if (!active) return;
-          const now = Date.now();
-          const liveGamesCount = data.games.filter(
-            (g) =>
-              g.status !== "Finished" &&
-              (g.status === "Live" || new Date(g.startsAt).getTime() <= now),
+          const liveOnlyCount = data.games.filter(
+            (g) => g.status === "Live",
           ).length;
+          const activeOrUpcomingCount = data.games.filter(
+            (g) => g.status === "Live" || g.status === "Scheduled",
+          ).length;
+          const liveGamesCount =
+            liveOnlyCount > 0 ? liveOnlyCount : activeOrUpcomingCount;
           setActiveGame(data.activeGame);
           setTotalLiveGames(liveGamesCount);
         })
