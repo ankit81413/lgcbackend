@@ -17,11 +17,23 @@ export function computeGameResultMetrics(gameState) {
         : {};
     const totalReading = Number(scores.totalReading ?? 0);
     const totalReasoning = Number(scores.totalReasoning ?? 0);
+    const roundScores = gs.roundScores && typeof gs.roundScores === "object"
+        ? gs.roundScores
+        : null;
+    const totalReasoningMaximum = roundScores
+        ? Object.values(roundScores).reduce((sum, entry) => {
+            if (!entry || typeof entry !== "object")
+                return sum;
+            const maxVal = Number(entry.maxReasoningScore ?? 0);
+            return Number.isFinite(maxVal) && maxVal > 0 ? sum + maxVal : sum;
+        }, 0)
+        : 0;
+    const reasoningDenom = totalReasoningMaximum > 0 ? totalReasoningMaximum : RESULT_MAX_REASONING;
     const readingPercentage = Number.isFinite(totalReading)
         ? Math.min(100, Math.max(0, Math.round((totalReading / RESULT_MAX_READING) * 100)))
         : 0;
-    const reasoningPercentage = Number.isFinite(totalReasoning)
-        ? Math.min(100, Math.max(0, Math.round((totalReasoning / RESULT_MAX_REASONING) * 100)))
+    const reasoningPercentage = Number.isFinite(totalReasoning) && reasoningDenom > 0
+        ? Math.min(100, Math.max(0, Math.round((totalReasoning / reasoningDenom) * 100)))
         : 0;
     const rawCash = gs.cash;
     const cash = typeof rawCash === "number" && Number.isFinite(rawCash)
