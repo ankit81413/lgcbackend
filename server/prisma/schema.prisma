@@ -18,7 +18,7 @@ model User {
   name                     String
   nickname                 String?
   phone                    String?                   @unique
-  email                    String?                   @unique
+  email                    String?
   who                      String?
   age                      String?
   pin                      String?
@@ -178,9 +178,11 @@ model SoloGameSession {
   roomNumber    Int      @default(1)
   currentRound  Int      @default(1)
   currentScreen String   @default("landing")
-  status        String   @default("in_progress")
-  used          Boolean  @default(false)
-  gameState     Json     @default("{}")
+  status              String    @default("in_progress")
+  used                Boolean   @default(false)
+  certificateId       String?   @unique
+  certificateIssuedAt DateTime?
+  gameState           Json      @default("{}")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

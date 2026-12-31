@@ -168,8 +168,8 @@ async function resolvePlayerUser(input) {
             return byPhone;
         }
     }
-    if (cleanEmail) {
-        const byEmail = await prisma.user.findUnique({
+    if (!cleanPhone && cleanEmail) {
+        const byEmail = await prisma.user.findFirst({
             where: { email: cleanEmail },
         });
         if (byEmail) {
@@ -278,7 +278,11 @@ router.get("/dashboard", async (req, res) => {
         games: g.totalGames,
         amount: g.amount ?? 0,
         paidVia: g.paidVia,
-        reference: g.refNote ?? g.freeReason ?? "—",
+        reference: g.paidVia === "Free"
+            ? ["Free", g.freeReason ?? "Partner", g.refNote?.trim()]
+                .filter(Boolean)
+                .join(" - ")
+            : (g.refNote ?? "—"),
     }));
     const formattedScheduledGames = scheduledGames.map((sg) => ({
         id: sg.id,
@@ -286,9 +290,11 @@ router.get("/dashboard", async (req, res) => {
         room: sg.room,
         starts: sg.startsAt.toLocaleString("en-IN", {
             day: "2-digit",
-            month: "short",
+            month: "2-digit",
+            year: "2-digit",
             hour: "2-digit",
             minute: "2-digit",
+            timeZone: "Asia/Kolkata",
         }),
         teams: sg._count.teams,
         status: sg.status,
@@ -400,9 +406,11 @@ router.post("/schedule", async (req, res) => {
         });
         return;
     }
-    const formattedDateLabel = startDate.toLocaleString("en-IN", {
+    const formattedDateLabel = startDate.toLocaleDateString("en-IN", {
         day: "2-digit",
-        month: "short",
+        month: "2-digit",
+        year: "2-digit",
+        timeZone: "Asia/Kolkata",
     });
     const scheduledLabel = `${name} · ${formattedDateLabel}`;
     const createdGame = await prisma.$transaction(async (tx) => {
@@ -473,6 +481,220 @@ router.post("/schedule", async (req, res) => {
             startsAt: createdGame.startsAt.toISOString(),
             teams: createdGame._count.teams,
             status: createdGame.status,
+        },
+    });
+});
+router.get("/schedule/:id", async (req, res) => {
+    const organiserId = req.authUser.id;
+    const id = String(req.params.id);
+    const game = await prisma.scheduledGame.findFirst({
+        where: { id, organiserId },
+        include: {
+            teams: {
+                select: { teamId: true },
+            },
+        },
+    });
+    if (!game) {
+        res.status(404).json({ success: false, message: "Scheduled game not found" });
+        return;
+    }
+    res.status(200).json({
+        success: true,
+        scheduledGame: {
+            id: game.id,
+            name: game.name,
+            room: game.room,
+            startsAt: game.startsAt.toISOString(),
+            status: game.status,
+            teamIds: game.teams.map((t) => t.teamId).filter((tid) => Boolean(tid)),
+        },
+    });
+});
+router.put("/schedule/:id", async (req, res) => {
+    const parsed = scheduleGameSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({
+            success: false,
+            message: parsed.error.issues[0]?.message ?? "Invalid schedule data",
+        });
+        return;
+    }
+    const organiserId = req.authUser.id;
+    const id = String(req.params.id);
+    const { name, room, startsAt, teamIds } = parsed.data;
+    const uniqueTeamIds = Array.from(new Set(teamIds));
+    if (uniqueTeamIds.length < 2 || uniqueTeamIds.length > 10) {
+        res.status(400).json({
+            success: false,
+            message: "A game must have between 2 and 10 teams",
+        });
+        return;
+    }
+    const existingGame = await prisma.scheduledGame.findFirst({
+        where: { id, organiserId },
+        include: {
+            teams: { select: { id: true, teamId: true } },
+        },
+    });
+    if (!existingGame) {
+        res.status(404).json({ success: false, message: "Scheduled game not found" });
+        return;
+    }
+    if (existingGame.status === "Finished") {
+        res.status(400).json({ success: false, message: "Cannot edit a finished game" });
+        return;
+    }
+    const startDate = new Date(startsAt);
+    if (Number.isNaN(startDate.getTime())) {
+        res.status(400).json({ success: false, message: "Invalid date or start time" });
+        return;
+    }
+    const timeChanged = Math.abs(startDate.getTime() - existingGame.startsAt.getTime()) > 60_000;
+    if (timeChanged && startDate.getTime() <= Date.now()) {
+        res.status(400).json({ success: false, message: "Start time cannot be in the past" });
+        return;
+    }
+    const [allocationsInRoom, otherScheduledInRoom, selectedTeams] = await Promise.all([
+        prisma.allocatedGame.findMany({
+            where: { organiserId, room },
+            select: { totalGames: true },
+        }),
+        prisma.scheduledGameTeam.count({
+            where: {
+                scheduledGame: {
+                    organiserId,
+                    room,
+                    id: { not: existingGame.id },
+                },
+            },
+        }),
+        prisma.team.findMany({
+            where: {
+                organiserId,
+                id: { in: uniqueTeamIds },
+            },
+            include: {
+                captain: {
+                    select: { id: true, name: true, phone: true, email: true },
+                },
+                members: {
+                    include: {
+                        user: {
+                            select: { id: true, name: true, phone: true, email: true },
+                        },
+                    },
+                },
+            },
+        }),
+    ]);
+    if (selectedTeams.length !== uniqueTeamIds.length) {
+        res.status(404).json({
+            success: false,
+            message: "One or more selected teams were not found",
+        });
+        return;
+    }
+    const totalAllocatedInRoom = allocationsInRoom.reduce((sum, a) => sum + a.totalGames, 0);
+    const availableInRoom = Math.max(0, totalAllocatedInRoom - otherScheduledInRoom);
+    if (uniqueTeamIds.length > availableInRoom) {
+        res.status(400).json({
+            success: false,
+            message: `Only ${availableInRoom} games available in ${room}, cannot schedule ${uniqueTeamIds.length} teams`,
+        });
+        return;
+    }
+    const formattedDateLabel = startDate.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "2-digit",
+        timeZone: "Asia/Kolkata",
+    });
+    const scheduledLabel = `${name} · ${formattedDateLabel}`;
+    const existingTeamIds = new Set(existingGame.teams.map((t) => t.teamId).filter((tid) => Boolean(tid)));
+    const nextTeamIdSet = new Set(uniqueTeamIds);
+    const removedTeamIds = Array.from(existingTeamIds).filter((tid) => !nextTeamIdSet.has(tid));
+    const addedTeams = selectedTeams.filter((t) => !existingTeamIds.has(t.id));
+    const updatedGame = await prisma.$transaction(async (tx) => {
+        if (removedTeamIds.length > 0) {
+            await tx.scheduledGameTeam.deleteMany({
+                where: {
+                    scheduledGameId: existingGame.id,
+                    teamId: { in: removedTeamIds },
+                },
+            });
+            await tx.team.updateMany({
+                where: { id: { in: removedTeamIds }, organiserId },
+                data: { scheduledIn: null },
+            });
+        }
+        for (const team of addedTeams) {
+            const slotNames = readTeamSlotNames(team);
+            const snapshotMembers = slotNames.length > 0
+                ? [
+                    {
+                        userId: team.captain.id,
+                        name: team.captain.name,
+                        phone: team.captain.phone,
+                        email: team.captain.email,
+                        isCaptain: true,
+                    },
+                    ...slotNames.map((n) => ({
+                        userId: null,
+                        name: n,
+                        phone: null,
+                        email: null,
+                        isCaptain: false,
+                    })),
+                ]
+                : team.members.map((tm) => ({
+                    userId: tm.user.id,
+                    name: tm.user.name,
+                    phone: tm.user.phone,
+                    email: tm.user.email,
+                    isCaptain: tm.isCaptain,
+                }));
+            await tx.scheduledGameTeam.create({
+                data: {
+                    scheduledGameId: existingGame.id,
+                    teamId: team.id,
+                    teamName: team.name,
+                    captainName: team.captain.name,
+                    captainPhone: team.captain.phone ?? "",
+                    captainEmail: team.captain.email,
+                    status: "Scheduled",
+                    members: {
+                        create: snapshotMembers,
+                    },
+                },
+            });
+        }
+        const game = await tx.scheduledGame.update({
+            where: { id: existingGame.id },
+            data: {
+                name,
+                room,
+                startsAt: startDate,
+            },
+            include: {
+                _count: { select: { teams: true } },
+            },
+        });
+        await tx.team.updateMany({
+            where: { id: { in: uniqueTeamIds }, organiserId },
+            data: { scheduledIn: scheduledLabel },
+        });
+        return game;
+    });
+    res.status(200).json({
+        success: true,
+        scheduledGame: {
+            id: updatedGame.id,
+            name: updatedGame.name,
+            room: updatedGame.room,
+            startsAt: updatedGame.startsAt.toISOString(),
+            teams: updatedGame._count.teams,
+            status: updatedGame.status,
         },
     });
 });

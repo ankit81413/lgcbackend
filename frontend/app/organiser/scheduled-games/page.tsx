@@ -121,7 +121,7 @@ export default function OrganiserScheduledGamesPage() {
                       ) : (
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6330c7]">
                           <Link
-                            href="/organiser/schedule"
+                            href={`/organiser/scheduled-games/${game.id}/edit`}
                             className="underline underline-offset-2 hover:text-[#4b1fa3]"
                           >
                             Edit

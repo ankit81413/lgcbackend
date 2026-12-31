@@ -121,9 +121,11 @@ export default function OrganiserLiveIndexPage() {
                     <td className="px-4 py-3.5 text-[#5d556b]">
                       {new Date(game.startsAt).toLocaleString("en-IN", {
                         day: "2-digit",
-                        month: "short",
+                        month: "2-digit",
+                        year: "2-digit",
                         hour: "2-digit",
                         minute: "2-digit",
+                        timeZone: "Asia/Kolkata",
                       })}
                     </td>
                     <td className="px-4 py-3.5 tabular-nums">

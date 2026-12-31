@@ -57,19 +57,6 @@ router.post("/register", async (req, res) => {
         return;
     }
 
-    if (normalizedEmail) {
-        const existingByEmail = await prisma.user.findUnique({
-            where: { email: normalizedEmail },
-        });
-        if (existingByEmail) {
-            res.status(409).json({
-                success: false,
-                message: "An account with this email already exists",
-            });
-            return;
-        }
-    }
-
     const passwordHash = await bcrypt.hash(password, 10);
     const user = await prisma.user.create({
         data: {

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
@@ -64,6 +65,20 @@ const PLAYER_SELECT = {
     phoneVerified: true,
     profileCompleted: true,
 };
+async function generateUniqueCertificateId() {
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const part1 = crypto.randomBytes(2).toString("hex").toUpperCase();
+        const part2 = crypto.randomBytes(2).toString("hex").toUpperCase();
+        const candidate = `TFM-${part1}-${part2}`;
+        const exists = await prisma.soloGameSession.findFirst({
+            where: { certificateId: candidate },
+            select: { id: true },
+        });
+        if (!exists)
+            return candidate;
+    }
+    return `TFM-${Date.now().toString(36).toUpperCase()}`;
+}
 async function expireFinishedScheduledSessionsForUser(userId) {
     const activeScheduled = await prisma.soloGameSession.findMany({
         where: {
@@ -387,17 +402,6 @@ router.post("/profile", requirePlayerAuth, async (req, res) => {
     const { name, nickname, email, who, age, pin } = parsed.data;
     const normalizedEmail = email.toLowerCase();
     const userId = req.authUser.id;
-    const emailOwner = await prisma.user.findUnique({
-        where: { email: normalizedEmail },
-        select: { id: true },
-    });
-    if (emailOwner && emailOwner.id !== userId) {
-        res.status(409).json({
-            success: false,
-            message: "This email is already registered with another account",
-        });
-        return;
-    }
     const updated = await prisma.user.update({
         where: { id: userId },
         data: {
@@ -589,6 +593,10 @@ router.post("/session", requirePlayerAuth, async (req, res) => {
         });
         return;
     }
+    const isCompleting = status === "completed";
+    const certificateId = existing.certificateId ??
+        (isCompleting ? await generateUniqueCertificateId() : undefined);
+    const certificateIssuedAt = existing.certificateIssuedAt ?? (isCompleting ? new Date() : undefined);
     const updated = await prisma.soloGameSession.update({
         where: { id: existing.id },
         data: {
@@ -596,6 +604,8 @@ router.post("/session", requirePlayerAuth, async (req, res) => {
             currentScreen,
             status: status ?? existing.status,
             ...(status === "completed" || status === "left" ? { used: true } : {}),
+            ...(certificateId ? { certificateId } : {}),
+            ...(certificateIssuedAt ? { certificateIssuedAt } : {}),
             ...(gameState !== undefined ? { gameState: gameState } : {}),
         },
     });
@@ -828,7 +838,7 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
         expireFinishedScheduledSessionsForUser(userId),
         expireFinishedSoloSessionsForUser(userId),
     ]);
-    const session = await prisma.soloGameSession.findFirst({
+    const existingSession = await prisma.soloGameSession.findFirst({
         where: { id: sessionId, userId },
         select: {
             id: true,
@@ -838,10 +848,13 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
             currentScreen: true,
             status: true,
             used: true,
+            certificateId: true,
+            certificateIssuedAt: true,
+            updatedAt: true,
             gameState: true,
         },
     });
-    if (!session) {
+    if (!existingSession) {
         res.status(404).json({
             success: false,
             valid: false,
@@ -849,6 +862,31 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
             message: "Game session not found",
         });
         return;
+    }
+    let session = existingSession;
+    if (session.status === "completed" && (!session.certificateId || !session.certificateIssuedAt)) {
+        const nextCertId = session.certificateId ?? (await generateUniqueCertificateId());
+        const nextIssuedAt = session.certificateIssuedAt ?? session.updatedAt ?? new Date();
+        session = await prisma.soloGameSession.update({
+            where: { id: session.id },
+            data: {
+                certificateId: nextCertId,
+                certificateIssuedAt: nextIssuedAt,
+            },
+            select: {
+                id: true,
+                allocationId: true,
+                roomNumber: true,
+                currentRound: true,
+                currentScreen: true,
+                status: true,
+                used: true,
+                certificateId: true,
+                certificateIssuedAt: true,
+                updatedAt: true,
+                gameState: true,
+            },
+        });
     }
     const isUsed = session.used ||
         session.status === "completed" ||

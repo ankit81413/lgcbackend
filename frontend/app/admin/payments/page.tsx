@@ -144,7 +144,7 @@ export default function AdminPaymentsPage() {
       headers.join(","),
       ...filteredRows.map((r) =>
         [
-          new Date(r.date).toLocaleDateString(),
+          new Date(r.date).toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Asia/Kolkata" }),
           r.who,
           r.type,
           r.room,
@@ -294,7 +294,7 @@ export default function AdminPaymentsPage() {
                     filteredRows.map((row) => (
                       <tr key={row.id} className="hover:bg-[#faf8ff]">
                         <td className="px-4 py-3.5 text-[#5d556b] whitespace-nowrap">
-                          {new Date(row.date).toLocaleDateString()}
+                          {new Date(row.date).toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Asia/Kolkata" })}
                         </td>
                         <td className="px-3 py-3.5 font-semibold text-[#1f1930] whitespace-nowrap">
                           {row.who}

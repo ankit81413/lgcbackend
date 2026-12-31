@@ -206,7 +206,7 @@ export default function OrganiserDashboardPage() {
                         ) : (
                           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6330c7]">
                             <Link
-                              href="/organiser/schedule"
+                              href={`/organiser/scheduled-games/${game.id}/edit`}
                               className="underline underline-offset-2 hover:text-[#4b1fa3]"
                             >
                               Edit
@@ -259,7 +259,7 @@ export default function OrganiserDashboardPage() {
                   payments.map((payment) => (
                     <tr key={payment.id} className="hover:bg-[#faf8ff]">
                       <td className="px-4 py-3.5 text-[#5d556b]">
-                        {new Date(payment.date).toLocaleDateString()}
+                        {new Date(payment.date).toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Asia/Kolkata" })}
                       </td>
                       <td className="px-4 py-3.5 text-[#5d556b]">
                         {payment.room}

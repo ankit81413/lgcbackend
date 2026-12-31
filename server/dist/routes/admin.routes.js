@@ -198,18 +198,6 @@ router.post("/give-games", async (req, res) => {
             });
         }
         if (!user) {
-            if (normalizedEmail) {
-                const emailOwner = await prisma.user.findUnique({
-                    where: { email: normalizedEmail },
-                });
-                if (emailOwner) {
-                    res.status(409).json({
-                        success: false,
-                        message: "An account with this email already exists",
-                    });
-                    return;
-                }
-            }
             const placeholderHash = await bcrypt.hash(`${normalizedPhone}-${Date.now()}`, 10);
             user = await prisma.user.create({
                 data: {
@@ -297,7 +285,9 @@ router.get("/payments", async (_req, res) => {
             paidVia: alloc.paidVia,
             amount: alloc.amount,
             reference: alloc.paidVia === "Free"
-                ? `Free · ${alloc.freeReason ?? "Partner"}`
+                ? ["Free", alloc.freeReason ?? "Partner", alloc.refNote?.trim()]
+                    .filter(Boolean)
+                    .join(" - ")
                 : (alloc.refNote ?? "—"),
         };
     });

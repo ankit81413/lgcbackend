@@ -99,7 +99,7 @@ export default function OrganiserSchedulePage() {
       return;
     }
 
-    const combinedDate = new Date(`${date}T${startTime}`);
+    const combinedDate = new Date(`${date}T${startTime}:00+05:30`);
     if (Number.isNaN(combinedDate.getTime())) {
       setError("Invalid date or start time");
       return;
