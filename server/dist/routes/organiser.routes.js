@@ -2,7 +2,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
-import { buildTeamGameResultDetail, computeScheduledGameStatus, } from "../lib/game-results.js";
+import { buildTeamGameDetailedReport, buildTeamGameResultDetail, computeScheduledGameStatus, } from "../lib/game-results.js";
 import { requireAuth } from "../middleware/auth.js";
 const router = Router();
 router.use(requireAuth);
@@ -1010,6 +1010,25 @@ router.get("/results/:id", async (req, res) => {
         success: true,
         kind: "team",
         result,
+    });
+});
+router.get("/results/:id/detailed", async (req, res) => {
+    const organiserId = req.authUser.id;
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = (rawId ?? "").trim();
+    if (!id) {
+        res.status(400).json({ success: false, message: "Result ID is required" });
+        return;
+    }
+    const gameId = id.startsWith("team-") ? id.slice("team-".length) : id;
+    const report = await buildTeamGameDetailedReport(gameId, organiserId);
+    if (!report) {
+        res.status(404).json({ success: false, message: "Team game result not found" });
+        return;
+    }
+    res.status(200).json({
+        success: true,
+        report,
     });
 });
 export default router;

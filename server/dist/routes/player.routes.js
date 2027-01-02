@@ -597,6 +597,18 @@ router.post("/session", requirePlayerAuth, async (req, res) => {
     const certificateId = existing.certificateId ??
         (isCompleting ? await generateUniqueCertificateId() : undefined);
     const certificateIssuedAt = existing.certificateIssuedAt ?? (isCompleting ? new Date() : undefined);
+    let sanitizedGameState = gameState;
+    if (gameState && typeof gameState === "object") {
+        const gsObj = { ...gameState };
+        if (gsObj.scores && typeof gsObj.scores === "object") {
+            const scoresObj = { ...gsObj.scores };
+            if (typeof scoresObj.totalReading === "number" && Number.isFinite(scoresObj.totalReading)) {
+                scoresObj.totalReading = Math.max(0, scoresObj.totalReading);
+            }
+            gsObj.scores = scoresObj;
+        }
+        sanitizedGameState = gsObj;
+    }
     const updated = await prisma.soloGameSession.update({
         where: { id: existing.id },
         data: {
@@ -606,9 +618,45 @@ router.post("/session", requirePlayerAuth, async (req, res) => {
             ...(status === "completed" || status === "left" ? { used: true } : {}),
             ...(certificateId ? { certificateId } : {}),
             ...(certificateIssuedAt ? { certificateIssuedAt } : {}),
-            ...(gameState !== undefined ? { gameState: gameState } : {}),
+            ...(sanitizedGameState !== undefined ? { gameState: sanitizedGameState } : {}),
         },
     });
+    if (sanitizedGameState && typeof sanitizedGameState === "object") {
+        const incomingHistory = sanitizedGameState.roundHistory;
+        if (incomingHistory && typeof incomingHistory === "object" && !Array.isArray(incomingHistory)) {
+            const historyMap = incomingHistory;
+            const existingColsRows = await prisma.$queryRaw `
+                SELECT "round1Data", "round2Data", "round3Data", "wildcardData", "round4Data", "round5Data"
+                FROM "solo_game_sessions"
+                WHERE id = ${existing.id}
+            `;
+            const existingCols = existingColsRows[0] ?? {
+                round1Data: null,
+                round2Data: null,
+                round3Data: null,
+                wildcardData: null,
+                round4Data: null,
+                round5Data: null,
+            };
+            const isLocked = (val) => Boolean(val && typeof val === "object" && val.confirmed === true);
+            const writeRoundCol = async (colName, existingVal, incomingVal) => {
+                if (!incomingVal || typeof incomingVal !== "object")
+                    return;
+                if (isLocked(existingVal))
+                    return; // Immutable once confirmed
+                const jsonStr = JSON.stringify(incomingVal);
+                await prisma.$executeRawUnsafe(`UPDATE "solo_game_sessions" SET "${colName}" = $1::jsonb WHERE id = $2`, jsonStr, existing.id);
+            };
+            await Promise.all([
+                writeRoundCol("round1Data", existingCols.round1Data, historyMap["1"]),
+                writeRoundCol("round2Data", existingCols.round2Data, historyMap["2"]),
+                writeRoundCol("round3Data", existingCols.round3Data, historyMap["3"]),
+                writeRoundCol("wildcardData", existingCols.wildcardData, historyMap["wildcard"]),
+                writeRoundCol("round4Data", existingCols.round4Data, historyMap["4"]),
+                writeRoundCol("round5Data", existingCols.round5Data, historyMap["5"]),
+            ]);
+        }
+    }
     if ((status === "completed" || status === "left") &&
         existing.allocationId?.startsWith("scheduled:")) {
         const teamId = existing.allocationId.slice("scheduled:".length);
@@ -852,6 +900,12 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
             certificateIssuedAt: true,
             updatedAt: true,
             gameState: true,
+            user: {
+                select: {
+                    name: true,
+                    avatar: true,
+                },
+            },
         },
     });
     if (!existingSession) {
@@ -885,6 +939,12 @@ router.get("/session/:sessionId", requirePlayerAuth, async (req, res) => {
                 certificateIssuedAt: true,
                 updatedAt: true,
                 gameState: true,
+                user: {
+                    select: {
+                        name: true,
+                        avatar: true,
+                    },
+                },
             },
         });
     }
@@ -943,9 +1003,9 @@ function computeSessionMetrics(gameState) {
     const scores = gs.scores && typeof gs.scores === "object"
         ? gs.scores
         : {};
-    const totalReading = Number(scores.totalReading ?? 0);
+    const totalReading = Math.max(0, Number(scores.totalReading ?? 0));
     const readingPercentage = Number.isFinite(totalReading)
-        ? Math.round((totalReading / MAX_READING_SCORE) * 100)
+        ? Math.min(100, Math.max(0, Math.round((totalReading / MAX_READING_SCORE) * 100)))
         : 0;
     const rawCash = gs.cash;
     const cash = typeof rawCash === "number" && Number.isFinite(rawCash)
@@ -1200,6 +1260,124 @@ router.get("/solo-report-session", requirePlayerAuth, async (req, res) => {
         valid: true,
         roomNumber: session.roomNumber,
     });
+});
+// Get taken and current team game skins for a scheduled game
+router.get("/game-skin", requirePlayerAuth, async (req, res) => {
+    const scheduledGameTeamId = typeof req.query.scheduledGameTeamId === "string"
+        ? req.query.scheduledGameTeamId.trim()
+        : "";
+    if (!scheduledGameTeamId) {
+        res.status(400).json({ success: false, message: "scheduledGameTeamId is required" });
+        return;
+    }
+    const team = await prisma.scheduledGameTeam.findUnique({
+        where: { id: scheduledGameTeamId },
+        select: { id: true, scheduledGameId: true },
+    });
+    if (!team) {
+        res.status(404).json({ success: false, message: "Scheduled team not found" });
+        return;
+    }
+    const rows = await prisma.$queryRaw `
+        SELECT id, "gameSkin"
+        FROM "scheduled_game_teams"
+        WHERE "scheduledGameId" = ${team.scheduledGameId}
+    `;
+    const myRow = rows.find((r) => r.id === team.id);
+    const takenSkins = rows
+        .filter((r) => r.id !== team.id && Boolean(r.gameSkin))
+        .map((r) => r.gameSkin);
+    res.status(200).json({
+        success: true,
+        mySkin: myRow?.gameSkin ?? null,
+        takenSkins,
+    });
+});
+// Claim a game skin for a scheduled team (checks DB uniqueness across all teams in the game)
+router.post("/game-skin", requirePlayerAuth, async (req, res) => {
+    const schema = z.object({
+        scheduledGameTeamId: z.string().trim().min(1),
+        gameSkin: z.string().trim().min(1),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({
+            success: false,
+            message: parsed.error.issues[0]?.message ?? "Invalid game skin request",
+        });
+        return;
+    }
+    const { scheduledGameTeamId, gameSkin } = parsed.data;
+    try {
+        const result = await prisma.$transaction(async (tx) => {
+            const team = await tx.scheduledGameTeam.findUnique({
+                where: { id: scheduledGameTeamId },
+                select: { id: true, scheduledGameId: true },
+            });
+            if (!team) {
+                return { kind: "not_found" };
+            }
+            const rows = await tx.$queryRaw `
+                SELECT id, "gameSkin"
+                FROM "scheduled_game_teams"
+                WHERE "scheduledGameId" = ${team.scheduledGameId}
+                FOR UPDATE
+            `;
+            const conflict = rows.find((r) => r.id !== team.id && r.gameSkin === gameSkin);
+            const myCurrent = rows.find((r) => r.id === team.id)?.gameSkin ?? null;
+            const takenSkins = rows
+                .filter((r) => r.id !== team.id && Boolean(r.gameSkin))
+                .map((r) => r.gameSkin);
+            if (conflict) {
+                return {
+                    kind: "taken",
+                    mySkin: myCurrent,
+                    takenSkins,
+                };
+            }
+            await tx.$executeRaw `
+                UPDATE "scheduled_game_teams"
+                SET "gameSkin" = ${gameSkin}
+                WHERE id = ${team.id}
+            `;
+            return {
+                kind: "ok",
+                mySkin: gameSkin,
+                takenSkins,
+            };
+        });
+        if (result.kind === "not_found") {
+            res.status(404).json({ success: false, message: "Scheduled team not found" });
+            return;
+        }
+        if (result.kind === "taken") {
+            res.status(409).json({
+                success: false,
+                code: "SKIN_TAKEN",
+                message: "This game skin is already taken by another team.",
+                mySkin: result.mySkin,
+                takenSkins: result.takenSkins,
+            });
+            return;
+        }
+        res.status(200).json({
+            success: true,
+            mySkin: result.mySkin,
+            takenSkins: result.takenSkins,
+        });
+    }
+    catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("unique") || msg.includes("23505")) {
+            res.status(409).json({
+                success: false,
+                code: "SKIN_TAKEN",
+                message: "This game skin is already taken by another team.",
+            });
+            return;
+        }
+        throw err;
+    }
 });
 export default router;
 //# sourceMappingURL=player.routes.js.map

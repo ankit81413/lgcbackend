@@ -137,9 +137,11 @@ model ScheduledGameTeam {
   captainPhone    String
   captainEmail    String?
   status          String                    @default("Scheduled")
+  gameSkin        String?
   createdAt       DateTime                  @default(now())
   members         ScheduledGameTeamMember[]
 
+  @@unique([scheduledGameId, gameSkin])
   @@index([scheduledGameId])
   @@index([teamId])
   @@map("scheduled_game_teams")
@@ -183,6 +185,12 @@ model SoloGameSession {
   certificateId       String?   @unique
   certificateIssuedAt DateTime?
   gameState           Json      @default("{}")
+  round1Data          Json?
+  round2Data          Json?
+  round3Data          Json?
+  wildcardData        Json?
+  round4Data          Json?
+  round5Data          Json?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

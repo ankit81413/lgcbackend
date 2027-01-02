@@ -157,12 +157,18 @@ export default function OrganiserResultDetailPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={downloadTeamCsv}
+            <Link
+              href={`/organiser/results/${encodeURIComponent(id)}/detailed`}
               className="cursor-pointer rounded-lg border border-[#7c3aed] bg-white px-4 py-2 text-xs font-semibold text-[#5b21b6] transition hover:bg-[#f5f3ff]"
             >
               Download all team reports
+            </Link>
+            <button
+              type="button"
+              onClick={downloadTeamCsv}
+              className="cursor-pointer rounded-lg border border-[#cbd5e1] bg-white px-4 py-2 text-xs font-semibold text-[#334155] transition hover:bg-[#f8fafc]"
+            >
+              Quick CSV
             </button>
             <button
               type="button"
